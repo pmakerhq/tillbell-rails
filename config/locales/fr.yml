@@ -5,6 +5,7 @@ fr:
       submit: "S'abonner"
       restore: "Restaurer mes achats"
       manage: "Gérer l'abonnement"
+      redeem_code: "Utiliser un code"
       fallback: "Les abonnements sont disponibles dans la dernière version de l'application Android."
       messages:
         verifying: "Nous vérifions votre achat. Cela peut prendre quelques minutes."

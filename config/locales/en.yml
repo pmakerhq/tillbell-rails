@@ -5,6 +5,7 @@ en:
       submit: "Subscribe"
       restore: "Restore purchases"
       manage: "Manage subscription"
+      redeem_code: "Redeem a code"
       fallback: "Subscriptions are available in the latest version of the Android app."
       # Status messages shown by the Stimulus controller.
       messages:

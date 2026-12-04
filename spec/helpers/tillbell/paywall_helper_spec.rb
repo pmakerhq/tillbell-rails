@@ -76,4 +76,45 @@ RSpec.describe Tillbell::PaywallHelper, type: :helper do
       expect { builder.plan_change(to: :gold, from: current) { "Gold" } }.to raise_error(ArgumentError, /not in Tillbell.plans/)
     end
   end
+
+  describe "offers" do
+    let(:builder) { Tillbell::PaywallBuilder.new(helper, account_id: "6f1c2a8e-3b7d-4e59-9a0c-2d4f8b1e7c35") }
+
+    def input(html)
+      Nokogiri::HTML.fragment(html).at_css("input")
+    end
+
+    it "names a Google Play offer, which needs no signature" do
+      helper.request.user_agent = "Example; Hotwire Native Android; bridge-components: [tillbell];"
+      plan = input(builder.plan_option(product_id: "premium", base_plan_id: "monthly", offer_id: "first-month-40") { builder.offer_price })
+
+      expect(plan["data-offer-id"]).to eq("first-month-40")
+      expect(plan["data-promotional-offer"]).to be_nil
+    end
+
+    it "renders, in the iOS app, a token the promotional offer endpoint signs the offer for this owner from" do
+      helper.request.user_agent = "Example; Hotwire Native iOS; bridge-components: [tillbell];"
+      plan = input(builder.plan_option(product_id: "premium.monthly", offer_id: "first-month-40") { "" })
+
+      expect(Tillbell::AppStore.offer_verifier.verified(plan["data-promotional-offer"])).to eq(
+        "product_id" => "premium.monthly", "offer_id" => "first-month-40", "account_id" => "6f1c2a8e-3b7d-4e59-9a0c-2d4f8b1e7c35"
+      )
+    end
+
+    it "renders a hidden offer price for the controller to fill in" do
+      span = Nokogiri::HTML.fragment(builder.offer_price).at_css("span")
+
+      expect(span["data-tillbell-target"]).to eq("offerPrice")
+      expect(span["hidden"]).not_to be_nil
+    end
+
+    it "renders the offer code button in the iOS app only" do
+      helper.request.user_agent = "Example; Hotwire Native iOS; bridge-components: [tillbell];"
+      button = Nokogiri::HTML.fragment(builder.redeem_code).at_css("button")
+      expect([ button.text, button["data-action"] ]).to eq([ "Redeem a code", "tillbell#redeemCode" ])
+
+      helper.request.user_agent = "Example; Hotwire Native Android; bridge-components: [tillbell];"
+      expect(builder.redeem_code).to eq("")
+    end
+  end
 end

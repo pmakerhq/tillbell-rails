@@ -5,7 +5,8 @@ module Tillbell
   # access is granted without waiting for a notification. The token is never trusted:
   # Tillbell reads a Google Play purchase from Google, verifies Apple's signature of an App
   # Store transaction (the token the iOS app sends), and checks that the purchase was made
-  # with the account id of the signed-in owner.
+  # with the account id of the signed-in owner. An App Store transaction without an account id
+  # (a redeemed offer code) is accepted only when no other owner holds it.
   #
   # Inherits from +Tillbell.parent_controller+ to run the host app's authentication and
   # CSRF protection.
@@ -51,8 +52,8 @@ module Tillbell
       def record_app_store_transaction(owner, jws)
         transaction = AppStore.verify_transaction!(jws)
 
-        if transaction["appAccountToken"].to_s.downcase == Pay::GooglePlay::Customer.for(owner).processor_id
-          subscription = Pay::AppStore::Subscription.sync(transaction)
+        if app_store_transaction_of?(owner, transaction)
+          subscription = Pay::AppStore::Subscription.sync(transaction, customer: Pay::AppStore::Customer.for(owner))
           render json: { status: "verified", active: subscription.active?, subscription_status: subscription.status }
         else
           Tillbell.instrument(:purchase_rejected, owner: owner, purchase_token: Tillbell.redact(transaction["originalTransactionId"]))
@@ -61,6 +62,19 @@ module Tillbell
       rescue Tillbell::Error => error
         Rails.logger.info "[Tillbell] Refusing an App Store transaction: #{error.message}"
         render json: { status: "invalid" }, status: :unprocessable_content
+      end
+
+      # True when the transaction was made with the owner's account id, or has none (an offer
+      # code redeemed in the App Store sheet, where the app cannot pass one) and no other
+      # customer holds its originalTransactionId yet: the first owner to post it claims it.
+      #
+      # ponytail: two owners posting the same unclaimed transaction at the same instant could
+      # both claim it; a unique index on processor_id would close that, Pay does not have one.
+      def app_store_transaction_of?(owner, transaction)
+        account_token = transaction["appAccountToken"].to_s.downcase
+        return account_token == Pay::GooglePlay::Customer.for(owner).processor_id if account_token.present?
+
+        !Pay::AppStore::Subscription.claimed_by_others?(transaction, Pay::AppStore::Customer.for(owner))
       end
   end
 end

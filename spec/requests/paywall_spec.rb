@@ -12,6 +12,7 @@ RSpec.describe "Paywall" do
     expect(html["data-controller"]).to eq("tillbell")
     expect(html["data-tillbell-account-id-value"]).to eq(Pay::GooglePlay::Customer.for(user).processor_id)
     expect(html["data-tillbell-purchase-url-value"]).to eq("/tillbell/purchases")
+    expect(html["data-tillbell-promotional-offer-url-value"]).to eq("/tillbell/promotional_offers")
     expect(html["data-tillbell-success-url-value"]).to eq("/dashboard")
     expect(JSON.parse(html["data-tillbell-messages-value"])).to include("verifying", "pending", "unavailable", "error")
 

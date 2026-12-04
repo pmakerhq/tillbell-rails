@@ -19,7 +19,7 @@ Messages use the [Hotwire Native bridge](https://native.hotwired.dev/overview/br
 
 - **Component name:** `tillbell`. The native app registers a `BridgeComponent` with this
   name; it coexists with any other component.
-- The page sends `products`, `purchase`, `restore`, `manage` and `externalOffer`. The native
+- The page sends `products`, `purchase`, `restore`, `manage`, `externalOffer` and `redeemCode`. The native
   component answers all of them but `manage` by replying to the same message
   (`replyTo(event, data)` on Android); `manage` gets no reply.
 - The bridge adds a `metadata` object (`{ "url": ... }`) to every message the page sends.
@@ -39,7 +39,7 @@ Messages use the [Hotwire Native bridge](https://native.hotwired.dev/overview/br
   and never use an e-mail.
 - **Prices come from Google Play** (`ProductDetails`), never from the app or the page.
 - **Pending purchases** must be enabled (`enablePendingPurchases`), as Play requires.
-- **Always reply** to `products`, `purchase`, `restore` and `externalOffer`, including on
+- **Always reply** to `products`, `purchase`, `restore`, `externalOffer` and `redeemCode`, including on
   errors, so the page never waits forever.
 - **Only your pages may buy.** On iOS the app can be configured with the hosts of its pages
   (`TillbellComponent.allowedHosts`). The host of `metadata.url` must then be one of them,
@@ -80,6 +80,25 @@ Reply ([schema](../contract/products.reply.json)):
 
 The page enables its buttons only after an `ok` reply.
 
+**Offers.** A plan the page sells with an offer adds its `offerId` (the id of an offer of the
+base plan, `SubscriptionOfferDetails.getOfferId()`):
+
+```json
+{ "products": [ { "productId": "premium", "basePlanId": "monthly", "offerId": "first-month-40" } ] }
+```
+
+When the offer exists for the customer, its product in the reply carries an `offer`: the
+`formattedPrice` of the offer's first pricing phase and the number of billing periods it lasts
+(`billingCycleCount`):
+
+```json
+{ "productId": "premium", "basePlanId": "monthly", "formattedPrice": "€4.99",
+  "offer": { "offerId": "first-month-40", "formattedPrice": "€2.99", "periods": 1 } }
+```
+
+An offer that does not exist, or that Google Play does not give this customer, is left out: no
+`offer`, never an error. The page then sells the plan at its regular price.
+
 ### `purchase`
 
 The customer tapped "Subscribe". The native side launches the Google Play purchase sheet.
@@ -103,6 +122,19 @@ mode on the device:
 
 `replacementMode` is one of `WITH_TIME_PRORATION`, `CHARGE_PRORATED_PRICE`,
 `WITHOUT_PRORATION`, `CHARGE_FULL_PRICE`, `DEFERRED` (`SubscriptionUpdateParams.ReplacementMode`).
+
+**Offer.** When `products` returned an `offer` for the plan, the page adds its `offerId`. Buy the
+`offerToken` of the `SubscriptionOfferDetails` whose `basePlanId` and `offerId` both match
+(`ProductDetailsParams.Builder.setOfferToken`). When there is none, reply
+`{ "result": "unavailable", "message": "offer_not_found" }`: never fall back to the base plan's
+price, which the customer did not agree to.
+
+```json
+{ "productId": "premium", "basePlanId": "monthly",
+  "obfuscatedAccountId": "6f1c2a8e-3b7d-4e59-9a0c-2d4f8b1e7c35", "offerId": "first-month-40" }
+```
+
+Promotion codes need nothing from the page: Google Play takes them in its purchase sheet.
 
 Reply ([schema](../contract/purchase.reply.json)):
 
@@ -156,6 +188,28 @@ Reply ([schema](../contract/restore.reply.json)):
 
 `purchases` lists the subscription purchases returned by `queryPurchasesAsync` (it can be
 empty). The page posts each token to the server.
+
+### `redeemCode`
+
+The customer tapped "Redeem a code". App Store only: Google Play takes promotion codes in its
+purchase sheet, so tillbell-android replies `unavailable`.
+
+Request ([schema](../contract/redeemCode.request.json)): `{}`
+
+Reply ([schema](../contract/redeemCode.reply.json)):
+
+```json
+{ "result": "redeemed", "productId": "premium.monthly", "purchaseToken": "..." }
+```
+
+| `result` | When | Fields |
+|---|---|---|
+| `redeemed` | A new verified subscription transaction appeared while the sheet was open | `productId`, `purchaseToken` |
+| `dismissed` | The sheet closed without one | none |
+| `unavailable` | The store has no offer code sheet (Google Play) | `message` (optional) |
+| `error` | Anything else | `message` (optional) |
+
+The page posts the `purchaseToken` of a redeemed code to the server, as for `purchased`.
 
 ### `manage`
 
@@ -234,6 +288,17 @@ tillbell-ios implements the same messages with StoreKit 2:
 - A plan change sends `oldPurchaseToken` and `replacementMode` as on Google Play; the App Store
   ignores them and replaces the subscription of the same subscription group itself.
 - A purchase waiting for approval (Ask to Buy) replies `pending` without `purchaseToken`.
+- `offerId` in `products` names a promotional offer of the product
+  (`Product.SubscriptionInfo.promotionalOffers`); its `offer` gives the offer's `displayPrice`
+  and `periodCount`. `purchase` ignores `offerId` alone: with `promotionalOffer`, signed by the
+  server for this purchase only, it passes
+  `Product.PurchaseOption.promotionalOffer(offerID:keyID:nonce:signature:timestamp:)` next to
+  the `appAccountToken`. A refused signature or offer replies `error` with a `message`.
+- `redeemCode` presents `AppStore.presentOfferCodeRedeemSheet(in:)`. When a new verified
+  subscription transaction arrives while the sheet is open (`Transaction.updates`), it replies
+  `redeemed` with its `jwsRepresentation`, otherwise `dismissed`. Transactions are finished as
+  for purchases. A redeemed code's transaction has no `appAccountToken`: the server gives it to
+  the signed-in owner who posts it first, and refuses it to anyone else afterwards.
 - `restore` lists `Transaction.currentEntitlements`, without family-shared ones.
 - `manage` opens the App Store subscription management sheet.
 - `externalOffer` replies `unavailable`: the App Store has no external offers program.
@@ -257,3 +322,15 @@ X-CSRF-Token: <token>
 | 202 | `verifying` | Google could not be reached; verified in the background (Google Play only). | Shows the "checking" message. |
 | 403 | `rejected` | The purchase belongs to another account. | Shows the rejected message. |
 | 422 | `invalid` | Google does not know this token, or Apple did not sign this transaction for this app. | Shows the error message. |
+
+Before an App Store purchase with a promotional offer, the page asks the server to sign it,
+with the token the paywall rendered for the plan (Apple accepts a signature for one purchase
+attempt only):
+
+```
+POST /tillbell/promotional_offers
+{ "offer": "<token>" }
+```
+
+It answers the `promotionalOffer` object of `purchase`, 422 for a token rendered for another
+owner or tampered with, and 503 when no key is configured.

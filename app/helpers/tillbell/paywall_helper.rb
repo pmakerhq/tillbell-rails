@@ -46,16 +46,18 @@ module Tillbell
     def tillbell_paywall(success_url:, owner: instance_exec(&Tillbell.current_owner), **html_options, &block)
       raise ArgumentError, "tillbell_paywall needs a signed-in owner" if owner.nil?
 
+      account_id = Pay::GooglePlay::Customer.for(owner).processor_id
       data = {
         controller: "tillbell",
-        tillbell_account_id_value: Pay::GooglePlay::Customer.for(owner).processor_id,
+        tillbell_account_id_value: account_id,
         tillbell_purchase_url_value: tillbell.purchases_path,
+        tillbell_promotional_offer_url_value: tillbell.promotional_offers_path,
         tillbell_success_url_value: success_url,
         tillbell_messages_value: Tillbell.translate("messages").to_json
       }
 
       tag.div(**html_options, data: data.merge(html_options.fetch(:data, {}))) do
-        capture(PaywallBuilder.new(self), &block)
+        capture(PaywallBuilder.new(self, account_id: account_id), &block)
       end
     end
   end

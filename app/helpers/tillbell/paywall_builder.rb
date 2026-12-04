@@ -4,8 +4,11 @@ module Tillbell
   # Every method takes HTML attributes, so the host app owns the markup and the styles.
   # Texts default to the +tillbell.paywall+ translations.
   class PaywallBuilder
-    def initialize(template)
+    # +account_id+ is the owner's account id (+obfuscatedAccountId+, +appAccountToken+), which
+    # an App Store promotional offer is signed for.
+    def initialize(template, account_id: nil)
       @template = template
+      @account_id = account_id
     end
 
     # A radio button for one product, wrapped in a label with the block's content: a Google
@@ -15,7 +18,13 @@ module Tillbell
     # Play first). A +plan+ the store of the app does not sell renders nothing. Pass +replacing+ (the current
     # Pay::GooglePlay::Subscription) to make it a plan change; +replacement_mode+ is Google's
     # proration mode, e.g. "CHARGE_PRORATED_PRICE", and is passed through untouched.
-    def plan_option(product_id: nil, base_plan_id: nil, plan: nil, checked: false, replacing: nil, replacement_mode: nil, **html_options, &block)
+    #
+    # +offer_id+ sells the plan with an offer of the store showing the page: the id of an offer
+    # of the base plan on Google Play, of a promotional offer of the product on the App Store.
+    # The store gives its price (see +offer_price+) when the customer can have it; otherwise the
+    # plan is sold at its regular price. On the App Store the paywall asks the server to sign
+    # the offer right before each purchase, and only for the offer rendered here.
+    def plan_option(product_id: nil, base_plan_id: nil, plan: nil, checked: false, replacing: nil, replacement_mode: nil, offer_id: nil, **html_options, &block)
       if plan
         plan = find_plan(plan)
         product_id, base_plan_id = plan.product_for(store || (plan.product_id ? :google_play : :app_store)).values_at(:product_id, :base_plan_id)
@@ -29,7 +38,8 @@ module Tillbell
         checked: checked, disabled: true,
         data: {
           tillbell_target: "plan", product_id: product_id, base_plan_id: base_plan_id,
-          old_purchase_token: replacing&.processor_id, replacement_mode: replacement_mode
+          old_purchase_token: replacing&.processor_id, replacement_mode: replacement_mode,
+          offer_id: offer_id, promotional_offer: (promotional_offer_token(product_id, offer_id) if offer_id)
         }.compact
       )
       tag.label(**html_options) { radio + @template.capture(&block) }
@@ -64,6 +74,13 @@ module Tillbell
       tag.span(placeholder, **with_data(html_options, tillbell_target: "price"))
     end
 
+    # Placeholder for the localized price of the plan's offer (see +plan_option+'s +offer_id+),
+    # filled in from the store and hidden while the store offers none. Use it inside a
+    # +plan_option+ block.
+    def offer_price(placeholder = "", **html_options)
+      tag.span(placeholder, hidden: true, **with_data(html_options, tillbell_target: "offerPrice"))
+    end
+
     # Starts the purchase of the checked plan.
     def submit(text = t("submit"), **html_options)
       button(text, "purchase", **html_options)
@@ -72,6 +89,14 @@ module Tillbell
     # Asks Google Play for existing purchases and records them again, e.g. after a reinstall.
     def restore(text = t("restore"), **html_options)
       button(text, "restorePurchases", **html_options)
+    end
+
+    # Opens the App Store sheet where the customer redeems an offer code; renders nothing outside
+    # the iOS app. Google Play takes codes in its purchase sheet, so Android needs no button.
+    def redeem_code(text = t("redeem_code"), **html_options)
+      return "".html_safe unless store == :app_store
+
+      button(text, "redeemCode", **html_options)
     end
 
     # Opens the Play Store subscription page.
@@ -93,6 +118,15 @@ module Tillbell
     private
       def find_plan(plan)
         plan.is_a?(Tillbell::Plan) ? plan : Tillbell.plan(plan) || raise(ArgumentError, "#{plan.inspect} is not in Tillbell.plans")
+      end
+
+      # In the iOS app, a token naming the promotional offer for this owner, which the
+      # promotional offer endpoint signs; nil elsewhere, where the offer id alone is enough.
+      def promotional_offer_token(product_id, offer_id)
+        return unless store == :app_store
+        raise ArgumentError, "an App Store offer needs the paywall's account_id" if @account_id.blank?
+
+        Tillbell::AppStore.offer_verifier.generate({ "product_id" => product_id, "offer_id" => offer_id, "account_id" => @account_id }, expires_in: 1.day)
       end
 
       # The store of the app showing the page; Google Play ids in a browser, where the paywall

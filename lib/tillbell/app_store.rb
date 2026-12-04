@@ -55,6 +55,10 @@ module Tillbell
     # purchases, the app cannot. Apple then notifies the refund, which revokes the subscription.
     REFUND_URL = "https://reportaproblem.apple.com".freeze
 
+    # What Apple puts between the fields of a signed promotional offer: U+2063, the invisible
+    # separator.
+    OFFER_SEPARATOR = "\u2063".freeze
+
     # App Store Server API hosts, by the +environment+ of the transactions they hold. Xcode
     # StoreKit Testing transactions never reach Apple's servers.
     API_HOSTS = {
@@ -163,6 +167,42 @@ module Tillbell
             Pay::AppStore::Charge.sync(transaction, Pay::AppStore::Subscription.lock.find(subscription.id)).present?
           end
         end
+      end
+
+      # Signs the promotional offer +offer_id+ of the App Store product +product_id+ for the
+      # customer whose +appAccountToken+ is +account_token+, and returns the +promotionalOffer+
+      # of the bridge contract's +purchase+ message. The iOS app passes it to StoreKit, and Apple
+      # refuses the offer unless the signature matches the key's public half.
+      #
+      # The signed text is the bundle id, key id, product id, offer id, lowercase account token,
+      # lowercase nonce and timestamp in milliseconds, joined by U+2063 (invisible separator),
+      # signed with ECDSA and SHA-256 (DER, then Base64), as Apple specifies in "Generating a
+      # signature for promotional offers". Each call makes a new nonce: Apple accepts a
+      # signature for one purchase attempt, within 24 hours.
+      #
+      # Needs +config.apple.subscription_offer_key_id+ and +subscription_offer_private_key+.
+      # Raises +Tillbell::Error+ when they are missing or the key is not an EC private key.
+      def promotional_offer(product_id:, offer_id:, account_token:)
+        apple = Tillbell.apple
+        missing = %i[subscription_offer_key_id subscription_offer_private_key].select { |setting| apple[setting].blank? }
+        raise Error, "Set Tillbell.apple.#{missing.join(", ")} to sign promotional offers" if missing.any?
+
+        key = OpenSSL::PKey::EC.new(apple.subscription_offer_private_key)
+        nonce = SecureRandom.uuid
+        timestamp = (Time.now.to_r * 1000).to_i
+        payload = [ bundle_id, apple.subscription_offer_key_id, product_id, offer_id, account_token.to_s.downcase, nonce, timestamp ].join(OFFER_SEPARATOR)
+
+        { offerId: offer_id, keyId: apple.subscription_offer_key_id, nonce: nonce,
+          signature: Base64.strict_encode64(key.sign(OpenSSL::Digest.new("SHA256"), payload)), timestamp: timestamp }
+      rescue OpenSSL::PKey::PKeyError
+        raise Error, "Tillbell.apple.subscription_offer_private_key is not the content of an App Store Connect key (.p8)"
+      end
+
+      # Signs and verifies the tokens a paywall renders for a promotional offer (product id,
+      # offer id, account id), so the promotional offer endpoint only signs the offers the
+      # server chose to show to that owner.
+      def offer_verifier
+        Rails.application.message_verifier("tillbell/promotional_offer")
       end
 
       # The bundle identifier of the iOS app, from +config.apple.bundle_id+. Raises

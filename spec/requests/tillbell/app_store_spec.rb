@@ -50,10 +50,63 @@ RSpec.describe "App Store purchases and notifications" do
       expect(events.map(&:first)).to eq([ :purchase_rejected ])
     end
 
-    it "refuses a transaction without an appAccountToken" do
-      post_purchase(app_store_jws(app_store_transaction(account_id: nil)))
+    describe "a transaction without an appAccountToken (a redeemed offer code)" do
+      let(:redeemed) { app_store_transaction(account_id: nil, price: "2.99", currency: "EUR") }
 
-      expect(response).to have_http_status(:forbidden)
+      it "is claimed by the first owner who posts it, at the discounted price Apple charged" do
+        post_purchase(app_store_jws(redeemed))
+
+        expect(response.parsed_body).to include("status" => "verified", "active" => true)
+        expect(user.pay_subscriptions.sole).to have_attributes(processor_id: "2000000000000001")
+        expect(Pay::AppStore::Charge.sole).to have_attributes(amount: 299, customer: Pay::AppStore::Customer.for(user))
+      end
+
+      it "is refused to another owner once claimed, so a shared Apple Account cannot move it" do
+        post_purchase(app_store_jws(redeemed))
+        other = User.create!(email: "grace@example.com")
+
+        events = tillbell_events { post_purchase(app_store_jws(redeemed), signed_in: other) }
+
+        expect(response).to have_http_status(:forbidden)
+        expect(events.map(&:first)).to eq([ :purchase_rejected ])
+        expect(Pay::AppStore::Subscription.sole.customer.owner).to eq(user)
+      end
+
+      it "is refused when another owner holds its originalTransactionId from a purchase with their token" do
+        other = User.create!(email: "grace@example.com")
+        create_app_store_subscription(other)
+
+        post_purchase(app_store_jws(redeemed))
+
+        expect(response).to have_http_status(:forbidden)
+        expect(user.pay_subscriptions).to be_empty
+      end
+
+      it "is accepted again from its owner, as restore posts it" do
+        2.times { post_purchase(app_store_jws(redeemed)) }
+
+        expect(response.parsed_body).to include("status" => "verified")
+        expect(Pay::AppStore::Subscription.count).to eq(1)
+      end
+
+      it "is found by its originalTransactionId when Apple notifies a renewal" do
+        post_purchase(app_store_jws(redeemed))
+        renewal = app_store_transaction(account_id: nil, transaction_id: "2000000000000002", purchased_at: 1.month.from_now,
+                                        expires_at: 2.months.from_now, price: "4.99", currency: "EUR")
+
+        post_notification(app_store_jws(app_store_notification("DID_RENEW", transaction: renewal, renewal_info: app_store_renewal_info)))
+        perform_enqueued_jobs(only: Pay::Webhooks::ProcessJob)
+
+        expect(user.pay_subscriptions.sole.current_period_end).to be_within(1.second).of(2.months.from_now)
+        expect(Pay::AppStore::Charge.order(:created_at).pluck(:amount)).to eq([ 299, 499 ])
+      end
+
+      it "is ignored by a notification while no owner claimed it" do
+        post_notification(app_store_jws(app_store_notification("SUBSCRIBED", transaction: redeemed)))
+        perform_enqueued_jobs(only: Pay::Webhooks::ProcessJob)
+
+        expect(Pay::AppStore::Subscription.count).to eq(0)
+      end
     end
 
     it "refuses a transaction Apple did not sign" do

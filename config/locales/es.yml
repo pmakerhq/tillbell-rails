@@ -5,6 +5,7 @@ es:
       submit: "Suscribirse"
       restore: "Restaurar compras"
       manage: "Gestionar suscripción"
+      redeem_code: "Canjear un código"
       fallback: "Las suscripciones están disponibles en la última versión de la aplicación Android."
       messages:
         verifying: "Estamos comprobando su compra. Puede tardar unos minutos."

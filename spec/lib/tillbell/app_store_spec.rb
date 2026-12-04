@@ -210,4 +210,39 @@ RSpec.describe Tillbell::AppStore do
       expect { described_class.transaction_history("1").first }.to raise_error(Tillbell::Error, /request failed: EOFError/)
     end
   end
+
+  describe ".promotional_offer" do
+    let(:key) { OpenSSL::PKey::EC.generate("prime256v1") }
+
+    before do
+      Tillbell.apple.subscription_offer_key_id = "OFFERKEY01"
+      Tillbell.apple.subscription_offer_private_key = key.private_to_pem
+    end
+
+    after { Tillbell.apple.subscription_offer_key_id = Tillbell.apple.subscription_offer_private_key = nil }
+
+    it "signs the fields Apple checks, in Apple's order, with the account token and the nonce in lower case" do
+      offer = described_class.promotional_offer(product_id: "premium.monthly", offer_id: "first-month-40", account_token: "6F1C2A8E-3B7D-4E59-9A0C-2D4F8B1E7C35")
+
+      expect(offer).to include(offerId: "first-month-40", keyId: "OFFERKEY01", nonce: match(/\A\h{8}-\h{4}-\h{4}-\h{4}-\h{12}\z/))
+      expect(offer[:nonce]).to eq(offer[:nonce].downcase)
+      expect(offer[:timestamp]).to be_within(1000).of((Time.now.to_f * 1000).to_i)
+      signed = [ "com.example.app", "OFFERKEY01", "premium.monthly", "first-month-40", "6f1c2a8e-3b7d-4e59-9a0c-2d4f8b1e7c35", offer[:nonce], offer[:timestamp].to_s ].join("\u2063")
+      expect(key.verify(OpenSSL::Digest.new("SHA256"), Base64.strict_decode64(offer[:signature]), signed)).to be(true)
+    end
+
+    it "makes a new nonce for every signature, as Apple accepts each one for a single purchase" do
+      offers = Array.new(2) { described_class.promotional_offer(product_id: "p", offer_id: "o", account_token: "a") }
+
+      expect(offers.map { |offer| offer[:nonce] }.uniq.size).to eq(2)
+    end
+
+    it "refuses to sign without the key, or with something that is not one" do
+      Tillbell.apple.subscription_offer_private_key = nil
+      expect { described_class.promotional_offer(product_id: "p", offer_id: "o", account_token: "a") }.to raise_error(Tillbell::Error, /subscription_offer_private_key/)
+
+      Tillbell.apple.subscription_offer_private_key = "not a key"
+      expect { described_class.promotional_offer(product_id: "p", offer_id: "o", account_token: "a") }.to raise_error(Tillbell::Error, /not the content/)
+    end
+  end
 end
