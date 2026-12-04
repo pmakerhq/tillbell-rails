@@ -58,6 +58,9 @@ module Pay
         # as Pay::AppStore::Subscription.sync does, so two callers never insert the same
         # transaction at once.
         #
+        # +amount+ is the transaction's +price+, which Apple lowers for an offer (introductory,
+        # promotional or offer code): a discounted period is recorded at the discounted price.
+        #
         # Returns the charge, or nil when nothing was paid (a free trial), for a Family Sharing
         # transaction (only the buyer's own transaction is a payment), for a transaction of
         # another customer (several accounts can share an Apple Account, so one
@@ -68,7 +71,10 @@ module Pay
         # so the upgraded transaction keeps its full amount.
         def sync(transaction, subscription)
           return if transaction["inAppOwnershipType"] == "FAMILY_SHARED"
-          return unless transaction["appAccountToken"].to_s.downcase == subscription.customer.processor_id
+          # A transaction without appAccountToken (a redeemed offer code) belongs to the customer
+          # its subscription was found for, by originalTransactionId.
+          account_token = transaction["appAccountToken"].to_s.downcase
+          return unless account_token.empty? || account_token == subscription.customer.processor_id
 
           # Without a price, or a free trial: nothing was paid.
           return if transaction["price"].to_i.zero?

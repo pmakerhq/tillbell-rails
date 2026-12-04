@@ -82,6 +82,11 @@ module Tillbell
   # [key_id] Id of an In-App Purchase key.
   # [private_key] Content of that key's +.p8+ file. These three are only needed to call the
   #               App Store Server API, which +tillbell:app_store:backfill_charges+ does.
+  # [subscription_offer_key_id] Id of the App Store Connect In-App Purchase key that signs
+  #                             promotional offers (it can be the same key as +key_id+).
+  # [subscription_offer_private_key] Content of that key's +.p8+ file. Both are only needed
+  #                                  to sell promotional offers on the App Store, see
+  #                                  +Tillbell::AppStore.promotional_offer+.
   mattr_accessor :apple, default: ActiveSupport::OrderedOptions.new
 
   # Returns the Pay owner (usually a User) the current request acts for, or nil.

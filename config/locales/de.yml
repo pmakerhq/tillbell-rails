@@ -5,6 +5,7 @@ de:
       submit: "Abonnieren"
       restore: "Käufe wiederherstellen"
       manage: "Abo verwalten"
+      redeem_code: "Code einlösen"
       fallback: "Abos sind in der neuesten Version der Android-App verfügbar."
       messages:
         verifying: "Wir prüfen Ihren Kauf. Das kann einige Minuten dauern."

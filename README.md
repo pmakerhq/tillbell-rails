@@ -212,6 +212,7 @@ The values marked "credentials" below come from Google: the [Google Play setup](
 | `apple.allow_xcode_transactions` | `nil` | Accept Xcode StoreKit Testing transactions, unsigned by Apple, in the development and test environments only. |
 | `apple.stale_after` | `nil` | An App Store subscription that no notification renewed stops giving access (`grants_access?` false, `stale?` true) this long after the end of its period. Set it at least to your billing grace period, e.g. `16.days`. `nil` trusts the last state Apple notified forever. |
 | `apple.issuer_id`, `apple.key_id`, `apple.private_key` | `nil` | An In-App Purchase key of App Store Connect, only needed to call the App Store Server API (`tillbell:app_store:backfill_charges`). See [App Store setup](#app-store-setup). |
+| `apple.subscription_offer_key_id`, `apple.subscription_offer_private_key` | `nil` | The In-App Purchase key that signs App Store promotional offers, only needed to sell them. See [Offers and codes](#offers-and-codes). |
 | `subscription_name` | `->(product_id:, base_plan_id:) { Pay.default_product_name }` | Pay subscription `name` of a Google Play product, as used by `subscribed?(name:)`. |
 
 ## The paywall
@@ -237,11 +238,13 @@ The markup is unstyled and every builder method accepts HTML attributes (`class:
 
 | Builder method | Renders |
 |---|---|
-| `plan_option(product_id: nil, base_plan_id: nil, plan: nil, checked: false, replacing: nil, replacement_mode: nil)` | A radio button wrapped in a label with the block's content. `plan_option(plan: :family)` takes a plan of `config.plans` instead of ids, with the ids of the store of the app showing the page; a plan that store does not sell renders nothing. |
+| `plan_option(product_id: nil, base_plan_id: nil, plan: nil, checked: false, replacing: nil, replacement_mode: nil, offer_id: nil)` | A radio button wrapped in a label with the block's content. `plan_option(plan: :family)` takes a plan of `config.plans` instead of ids, with the ids of the store of the app showing the page; a plan that store does not sell renders nothing. `offer_id` sells the plan with an offer, see [Offers and codes](#offers-and-codes). |
 | `price(placeholder = "")` | Where the price localized by Google Play is written. Use it inside `plan_option`. |
+| `offer_price(placeholder = "")` | Where the price of the plan's offer is written, hidden while the store gives none. Use it inside `plan_option`. |
 | `submit(text)` | Starts the purchase of the checked plan. |
 | `restore(text)` | Records again the purchases Google Play knows for the device, e.g. after a reinstall. |
 | `manage(text)` | Opens the Play Store subscription page. |
+| `redeem_code(text)` | Opens the App Store sheet where the customer redeems an offer code. Renders nothing outside the iOS app. |
 | `status` | A polite live region for status messages ("We are checking your purchase", ...). |
 | `fallback(text)` or `fallback { ... }` | Shown in a browser or in an app version without the native component. |
 
@@ -288,6 +291,49 @@ Google recommends `CHARGE_PRORATED_PRICE` for an upgrade and `DEFERRED` for a do
 A purchase that replaces another (a plan change, or a customer who signs up again for a subscription that was canceled but had not lapsed) gets a new purchase token that points to the old one. Tillbell stores the new subscription, ends the old one, and emits `subscription_created` then `subscription_expired` (see [Events](#events)).
 
 A `DEFERRED` change waits for the renewal. Google reports it on the **new** purchase: one line item for the entitlement that is about to end, carrying the product the customer is moving to, and one for the entitlement that follows. Until the renewal the new subscription keeps the current product as `processor_plan`, and `subscription.plan_change_pending?` and `subscription.deferred_product_id` tell where it is going, so the page can say "Switching to Solo on March 3" (`current_period_end`). After the renewal `processor_plan` is the new product. Only an active subscription that is still renewing can change plan: hide the option for a canceled (`on_grace_period?`) or held (`on_hold?`) one.
+
+### Offers and codes
+
+**Discounts.** Create the offer in the store, then name it in the paywall. The store decides
+whether the customer can have it and gives its price; without it, the plan is sold at its
+regular price:
+
+```erb
+<%= paywall.plan_option plan: :monthly, offer_id: (tillbell_store == :app_store ? "first-month-40-ios" : "first-month-40") do %>
+  Monthly, <s><%= paywall.price %></s> <%= paywall.offer_price %>
+<% end %>
+```
+
+- **Google Play:** `offer_id` is the id of an offer of the base plan (Play Console ›
+  *Subscriptions* › the base plan › *Offers*). Google applies the eligibility you set on the offer
+  (new customers only, for example). If the offer is gone by the time the customer buys, the
+  purchase fails instead of charging the regular price.
+- **App Store:** `offer_id` is the identifier of a *promotional offer* of the product (App Store
+  Connect › the subscription › *Subscription Prices* › *Promotional Offers*). Apple only gives
+  promotional offers to customers who have or had a subscription in the app; use an
+  introductory offer for new customers. Apple requires each purchase with a promotional offer
+  to be signed by your server: the paywall asks `POST /tillbell/promotional_offers` right before
+  the purchase, which signs only the offer the page rendered, for the signed-in owner. Set the
+  key that signs (an In-App Purchase key, App Store Connect › *Users and Access* ›
+  *Integrations* › *In-App Purchase*; it can be the backfill key):
+
+  ```ruby
+  config.apple.subscription_offer_key_id = Rails.application.credentials.dig(:tillbell, :apple_subscription_offer_key_id)
+  config.apple.subscription_offer_private_key = Rails.application.credentials.dig(:tillbell, :apple_subscription_offer_private_key) # the .p8 file's content
+  ```
+
+  `Tillbell::AppStore.promotional_offer(product_id:, offer_id:, account_token:)` signs one
+  offer, should you need it elsewhere.
+
+**Codes.** Google Play takes promotion codes in its purchase sheet: nothing to add. On the App
+Store, add `paywall.redeem_code` (rendered in the iOS app only): it opens Apple's offer code
+sheet, and the subscription the code gives is recorded like a purchase. Apple does not attach
+the account id to such a purchase, so Tillbell gives it to the signed-in owner who posts it
+first and refuses it to any other owner afterwards; renewals, notifications and restores then
+find it by its `originalTransactionId`.
+
+App Store charges (`Pay::AppStore::Charge`) record what the customer paid: Apple lowers the
+transaction's price for an offer, so a discounted period is a charge at the discounted price.
 
 **JavaScript events.** The controller dispatches events on the paywall element:
 

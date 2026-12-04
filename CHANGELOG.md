@@ -6,6 +6,32 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Upgrading
+
+- Copy the changes of `tillbell_controller.js` into your app's controller (offers, offer codes,
+  the `promotionalOfferUrl` value and the `offerPrice` target), or run
+  `bin/rails generate tillbell:install` again and keep your own edits.
+
+### Added
+
+- Offers: `plan_option(offer_id:)` sells a plan with a Google Play offer of its base plan or an
+  App Store promotional offer, and `offer_price` shows its price. The bridge contract gains an
+  optional `offerId` in `products` and `purchase`, an `offer` in the `products` reply and a
+  `promotionalOffer` in `purchase`; messages without them work as before.
+- `Tillbell::AppStore.promotional_offer(product_id:, offer_id:, account_token:)` signs an App
+  Store promotional offer with `config.apple.subscription_offer_key_id` and
+  `subscription_offer_private_key`. The paywall asks `POST /tillbell/promotional_offers` for a
+  fresh signature before each purchase, for the offer it rendered only.
+- Offer codes: `paywall.redeem_code` and the `redeemCode` bridge message open the App Store
+  offer code sheet and record the subscription it gives.
+
+### Changed
+
+- An App Store transaction without `appAccountToken` (a redeemed offer code) is no longer
+  refused: the purchase endpoint gives it to the signed-in owner when no other owner holds its
+  `originalTransactionId`, and refuses it otherwise. Notifications and the backfill find it by
+  `originalTransactionId`, and its charges are recorded.
+
 ## [0.9.1] - 2026-11-25
 
 ### Upgrading

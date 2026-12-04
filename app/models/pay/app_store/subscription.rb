@@ -23,13 +23,19 @@ module Pay
         # events. A transaction older than the one already saved changes nothing, so restores
         # and notifications can arrive in any order.
         #
+        # The customer is +customer+ when given (the purchase endpoint passes the signed-in
+        # owner's), else the one of the +appAccountToken+. A transaction without one (an offer
+        # code redeemed in the App Store) belongs to the customer whose subscription already has
+        # its +originalTransactionId+, recorded through the purchase endpoint.
+        #
         # Returns the subscription, or nil when the transaction was not made through Tillbell
-        # (no known +appAccountToken+) or was shared through Family Sharing: the family member's
-        # transaction is not the buyer's purchase, and the iOS app never reports it either.
-        def sync(transaction, renewal_info = nil)
+        # (no known +appAccountToken+ or +originalTransactionId+) or was shared through Family
+        # Sharing: the family member's transaction is not the buyer's purchase, and the iOS app
+        # never reports it either.
+        def sync(transaction, renewal_info = nil, customer: nil)
           return if transaction["inAppOwnershipType"] == "FAMILY_SHARED"
 
-          pay_customer = Pay::AppStore::Customer.for_account_id(transaction["appAccountToken"])
+          pay_customer = customer || customer_for(transaction)
           if pay_customer.nil?
             Rails.logger.warn "[Tillbell] Ignoring App Store transaction #{transaction["transactionId"]}: unknown account"
             return
@@ -40,7 +46,23 @@ module Pay
           subscription
         end
 
+        # True when a customer other than +customer+ has a subscription with the
+        # +originalTransactionId+ of +transaction+. The purchase endpoint then refuses the
+        # transaction if it has no +appAccountToken+ to prove whose it is.
+        def claimed_by_others?(transaction, customer)
+          where(processor_id: transaction["originalTransactionId"].to_s).where.not(customer: customer).exists?
+        end
+
         private
+          # The customer of the +appAccountToken+, or for a transaction without one, the only
+          # customer holding its +originalTransactionId+.
+          def customer_for(transaction)
+            return Pay::AppStore::Customer.for_account_id(transaction["appAccountToken"]) if transaction["appAccountToken"].present?
+
+            subscriptions = where(processor_id: transaction["originalTransactionId"].to_s).limit(2).to_a
+            subscriptions.first.customer if subscriptions.one?
+          end
+
           # Applies the transaction under a row lock, so a purchase request and a notification
           # for the same subscription serialize and only one of them emits each event. The
           # transaction's charge is saved under the same lock, even when the transaction is older

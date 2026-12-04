@@ -9,7 +9,7 @@ RSpec.describe "Bridge contract" do
   it "has a schema for every message" do
     expect(schemas.keys).to contain_exactly(
       "products.request", "products.reply", "purchase.request", "purchase.reply", "restore.request", "restore.reply", "manage.request",
-      "externalOffer.request", "externalOffer.reply"
+      "externalOffer.request", "externalOffer.reply", "redeemCode.request", "redeemCode.reply"
     )
   end
 
@@ -33,10 +33,19 @@ RSpec.describe "Bridge contract" do
     "purchase.request" => [
       { "productId" => "premium", "basePlanId" => "monthly" },
       { "productId" => "premium", "basePlanId" => "monthly", "obfuscatedAccountId" => "a", "oldPurchaseToken" => "t" },
-      { "productId" => "premium", "basePlanId" => "monthly", "obfuscatedAccountId" => "a" * 65 }
+      { "productId" => "premium", "basePlanId" => "monthly", "obfuscatedAccountId" => "a" * 65 },
+      { "productId" => "premium", "basePlanId" => "monthly", "obfuscatedAccountId" => "a", "offerId" => "" },
+      { "productId" => "p", "basePlanId" => nil, "obfuscatedAccountId" => "a",
+        "promotionalOffer" => { "offerId" => "o", "keyId" => "k", "nonce" => "D2E7C6B1-4A5F-4E3B-9C8D-1F0A2B3C4D5E", "signature" => "s", "timestamp" => 1 } },
+      { "productId" => "p", "basePlanId" => nil, "obfuscatedAccountId" => "a",
+        "promotionalOffer" => { "offerId" => "o", "keyId" => "k", "signature" => "s", "timestamp" => 1 } }
     ],
     "purchase.reply" => [ { "result" => "purchased" }, { "result" => "refunded" } ],
-    "products.reply" => [ { "result" => "ok" } ],
+    "products.reply" => [
+      { "result" => "ok" },
+      { "result" => "ok", "products" => [ { "productId" => "p", "basePlanId" => nil, "formattedPrice" => "€1", "offer" => { "offerId" => "o", "formattedPrice" => "€0.5" } } ] }
+    ],
+    "redeemCode.reply" => [ { "result" => "redeemed" }, { "result" => "redeemed", "productId" => "p" }, { "result" => "purchased" } ],
     "restore.reply" => [ { "result" => "ok", "purchases" => [ { "productId" => "premium" } ] } ],
     "externalOffer.request" => [
       { "action" => "launch" },
