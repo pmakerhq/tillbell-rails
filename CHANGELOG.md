@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-04
+
 ### Upgrading
 
 - Copy the changes of `tillbell_controller.js` into your app's controller (offers, offer codes,
