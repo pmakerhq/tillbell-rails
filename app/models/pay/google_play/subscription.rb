@@ -113,7 +113,8 @@ module Pay
 
         # When and why the customer turned off the renewal, from Google's +canceledStateContext+:
         # +canceled_at+ (ISO 8601) and +cancel_reason+ (the answer to Google's cancellation
-        # survey, e.g. "CANCEL_SURVEY_REASON_COST_RELATED", or nil when skipped). Both are nil
+        # survey, e.g. "CANCEL_SURVEY_REASON_COST_RELATED", or nil when skipped). +canceled_at+ is in UTC, so
+        # the stored text sorts and compares the same whatever the host app's time zone. Both are nil
         # unless the customer canceled: a cancellation by the system (a payment that never
         # recovered), by the developer (+cancel+) or by a replacement purchase is not the
         # customer's decision. Google keeps the context once the subscription expires, and drops
@@ -122,7 +123,7 @@ module Pay
         def cancellation_from(object)
           cancellation = ActiveSupport::HashWithIndifferentAccess.new(object || {}).dig(:canceled_state_context, :user_initiated_cancellation)
           {
-            canceled_at: cancellation&.dig(:cancel_time)&.then { |time| Time.zone.parse(time)&.iso8601 },
+            canceled_at: cancellation&.dig(:cancel_time)&.then { |time| Time.zone.parse(time)&.utc&.iso8601 },
             cancel_reason: cancellation&.dig(:cancel_survey_result, :reason)
           }
         end
@@ -189,7 +190,7 @@ module Pay
       # app cares about changed. Called before saving.
       def event_for_changes
         return :subscription_created if new_record?
-        return if (changed - %w[object updated_at]).none?
+        return if (changed - %w[object updated_at]).none? || only_cancellation_recorded?
         return :subscription_revoked if revoked_at_changed?
         return :subscription_expired if status_changed? && status == "canceled"
         return :subscription_canceled if ends_at_changed? && ends_at.present? && status == "active"
@@ -360,6 +361,16 @@ module Pay
       end
 
       private
+        # True when the only change is +canceled_at+ or +cancel_reason+ appearing on a subscription
+        # saved before Tillbell recorded them: its first sync after the upgrade fills them in, which
+        # is no news for the host app. A real cancellation also changes +ends_at+.
+        def only_cancellation_recorded?
+          return false unless changed - %w[object updated_at] == %w[data]
+
+          data_was, data_now = data_change.map { |data| (data || {}).except("canceled_at", "cancel_reason") }
+          data_was == data_now
+        end
+
         # Events that say what happened to an existing subscription, deduced from its pending
         # changes: +:plan_changed+ (the product or base plan changed on the same purchase, e.g. a
         # deferred downgrade that took effect), +:subscription_renewed+, +:payment_failed+ (the

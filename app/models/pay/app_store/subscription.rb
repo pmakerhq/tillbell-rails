@@ -94,7 +94,11 @@ module Pay
       # +canceled_at+ is when the customer turned off the renewal. Apple's renewal information
       # has no such date, so it is the signing date of the first one that reports the renewal
       # off (+autoRenewStatus+ 0): the +DID_CHANGE_RENEWAL_STATUS+ notification Apple sends at
-      # once. Later notifications keep it; turning the renewal back on clears it.
+      # once. Later notifications keep it; turning the renewal back on clears it. A renewal Apple
+      # stopped itself (a price increase not accepted, a product no longer sold, a billing retry
+      # that ran out: +expirationIntent+ other than 1) is not the customer's and leaves it nil. A
+      # resubscription recorded through the purchase endpoint alone keeps it, like
+      # +auto_renewing+, until the notification that follows brings the renewal information.
       def apply(transaction, renewal_info = nil)
         if new_record? || transaction["purchaseDate"].to_i >= purchase_date_ms.to_i
           assign_attributes(
@@ -117,7 +121,7 @@ module Pay
             auto_renew_product_id: renewal_info["autoRenewProductId"],
             billing_retry: renewal_info["isInBillingRetryPeriod"] == true,
             grace_period_ends_at: Tillbell::AppStore.time(renewal_info["gracePeriodExpiresDate"])&.iso8601,
-            canceled_at: (canceled_at || Tillbell::AppStore.time(renewal_info["signedDate"])&.iso8601 unless renewal_info["autoRenewStatus"] == 1)
+            canceled_at: (canceled_at || customer_cancellation_time(renewal_info) unless renewal_info["autoRenewStatus"] == 1)
           )
         end
         self.auto_renewing = true if auto_renewing.nil?
@@ -128,7 +132,7 @@ module Pay
       # cares about changed. Called before saving. Same rules as for Google Play.
       def event_for_changes
         return :subscription_created if new_record?
-        return if (changed - %w[object updated_at]).none?
+        return if (changed - %w[object updated_at]).none? || only_cancellation_recorded?
         return :subscription_revoked if revoked_at_changed? && revoked?
         return :subscription_expired if status_changed? && status == "canceled"
         return :subscription_canceled if ends_at_changed? && ends_at.present? && status == "active"
@@ -274,6 +278,25 @@ module Pay
       end
 
       private
+        # When the customer turned off the renewal, in UTC, from renewal information that reports it
+        # off: its signing date, unless Apple stopped the renewal itself (+expirationIntent+, set once
+        # the subscription expired, other than 1, "the customer canceled").
+        def customer_cancellation_time(renewal_info)
+          return unless renewal_info["expirationIntent"].nil? || renewal_info["expirationIntent"].to_i == 1
+
+          Tillbell::AppStore.time(renewal_info["signedDate"])&.utc&.iso8601
+        end
+
+        # True when the only change is +canceled_at+ or +cancel_reason+ appearing on a subscription
+        # saved before Tillbell recorded them: its first sync after the upgrade fills them in, which
+        # is no news for the host app. A real cancellation also changes +ends_at+.
+        def only_cancellation_recorded?
+          return false unless changed - %w[object updated_at] == %w[data]
+
+          data_was, data_now = data_change.map { |data| (data || {}).except("canceled_at", "cancel_reason") }
+          data_was == data_now
+        end
+
         # True when the pending changes take back a cancellation before it took effect: the end
         # date goes away while the subscription stays active (not an expired one bought again).
         def reactivated?

@@ -167,13 +167,13 @@ Every release is listed in the [CHANGELOG](CHANGELOG.md). No release so far has 
 
 ### To 0.11
 
-Nothing is required. Subscriptions saved before have no `canceled_at` nor `cancel_reason` (see [Cancellations](#cancellations)) until their next notification; to fill them in at once, run:
+Nothing is required. Subscriptions saved before have no `canceled_at` nor `cancel_reason` (see [Cancellations](#cancellations)) until their next notification, which fills them in without emitting an event; to fill them in at once, run:
 
 ```sh
 bin/rails tillbell:backfill_cancellations
 ```
 
-It emits no event and is safe to run again. Google Play dates are exact; App Store ones are the signing date of the last renewal information, which may be a later notification than the cancellation.
+It emits no event and is safe to run again. Google Play dates are exact. App Store ones are the signing date of the last renewal information, which may be a later notification than the cancellation, and Tillbell does not store the renewal information, so a renewal Apple stopped itself is dated too.
 
 ### To 0.4
 
@@ -461,10 +461,10 @@ Both stores record when the customer turned off the renewal, so reports can coun
 
 | Attribute | Google Play | App Store |
 |---|---|---|
-| `canceled_at` (ISO 8601) | `cancelTime` of Google's `userInitiatedCancellation`, exact. | The signing date of the first renewal information with the renewal off, i.e. the notification Apple sends at once. |
+| `canceled_at` (ISO 8601, UTC) | `cancelTime` of Google's `userInitiatedCancellation`, exact. | The signing date of the first renewal information with the renewal off, i.e. the notification Apple sends at once. A resubscription recorded through the purchase endpoint keeps it until the next notification. |
 | `cancel_reason` | The answer to Google's cancellation survey (`CANCEL_SURVEY_REASON_COST_RELATED`, ...), or `nil` when skipped. | Always `nil`: Apple does not ask. |
 
-Both are `nil` while the subscription renews, are cleared when the customer takes the cancellation back, and stay set once the subscription expires. On Google Play only the customer's own cancellation counts: one by the system (a payment that never recovered), by your server (`cancel`) or by a replacement purchase leaves them `nil`. They live in `data`, so a SQL report reads `data->>'canceled_at'`.
+Both are `nil` while the subscription renews, are cleared when the customer takes the cancellation back, and stay set once the subscription expires. Only the customer's own cancellation counts. On Google Play, one by the system (a payment that never recovered), by your server (`cancel`) or by a replacement purchase leaves them `nil`; on the App Store, a renewal Apple stopped itself (`expirationIntent` other than 1: a price increase not accepted, a product no longer sold, a billing retry that ran out) does too. They live in `data`, so a SQL report reads `data->>'canceled_at'`.
 
 ## Events
 

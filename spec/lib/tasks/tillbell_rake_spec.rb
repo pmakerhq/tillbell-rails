@@ -117,6 +117,7 @@ RSpec.describe "tillbell:backfill_cancellations" do
     apple = travel_to(signed) { create_app_store_subscription(user, original_transaction_id: "9", renewal_info: app_store_renewal_info(auto_renew: false)) }
     apple.update_columns(data: apple.data.except("canceled_at"))
     renewing = create_app_store_subscription(user, original_transaction_id: "10", renewal_info: app_store_renewal_info)
+    create_google_play_subscription(user)
 
     events = tillbell_events { expect { Rake::Task["tillbell:backfill_cancellations"].invoke }.to output(/2 subscription\(s\) updated/).to_stdout }
 
@@ -124,5 +125,8 @@ RSpec.describe "tillbell:backfill_cancellations" do
     expect(google.reload).to have_attributes(canceled_at: "2026-12-10T00:00:00Z", cancel_reason: "CANCEL_SURVEY_REASON_OTHERS")
     expect(apple.reload.canceled_at).to eq(signed.iso8601)
     expect(renewing.reload.canceled_at).to be_nil
+
+    Rake::Task["tillbell:backfill_cancellations"].reenable
+    expect { Rake::Task["tillbell:backfill_cancellations"].invoke }.to output(/0 subscription\(s\) updated/).to_stdout
   end
 end
