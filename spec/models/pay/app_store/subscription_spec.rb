@@ -122,6 +122,16 @@ RSpec.describe Pay::AppStore::Subscription do
     expect(events.map(&:first)).to eq(%i[subscription_updated subscription_reactivated])
   end
 
+  it "records when the customer turned off the renewal, keeps it, and clears it when they turn it back on", :aggregate_failures do
+    canceled = Time.zone.parse("2026-12-10 04:04:56")
+    travel_to(canceled) { sync(app_store_renewal_info(auto_renew: false)) }
+    travel_to(canceled + 1.day) { sync(app_store_renewal_info(auto_renew: false)) }
+    expect(described_class.sole).to have_attributes(canceled_at: canceled.iso8601, cancel_reason: nil)
+
+    travel_to(canceled + 2.days) { sync(app_store_renewal_info(auto_renew: true)) }
+    expect(described_class.sole.canceled_at).to be_nil
+  end
+
   it "never fails to delete an owner: only the customer can cancel in the App Store" do
     subscription = sync
 

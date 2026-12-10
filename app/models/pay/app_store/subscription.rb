@@ -12,10 +12,11 @@ module Pay
     #
     # App Store details live in +data+: +environment+ ("Production" or "Sandbox"),
     # +transaction_id+, +purchase_date_ms+, +renewal_signed_ms+, +auto_renewing+,
-    # +auto_renew_product_id+, +billing_retry+, +grace_period_ends_at+ and +revoked_at+.
+    # +auto_renew_product_id+, +billing_retry+, +grace_period_ends_at+, +revoked_at+ and
+    # +canceled_at+ (see +apply+). +cancel_reason+ is always nil: Apple does not ask why.
     class Subscription < Pay::Subscription
       store_accessor :data, :environment, :transaction_id, :purchase_date_ms, :renewal_signed_ms, :auto_renewing, :auto_renew_product_id,
-        :billing_retry, :grace_period_ends_at, :revoked_at
+        :billing_retry, :grace_period_ends_at, :revoked_at, :canceled_at, :cancel_reason
 
       class << self
         # Saves a verified transaction (see Tillbell::AppStore.verify_transaction!) and, when a
@@ -89,6 +90,11 @@ module Pay
       # Assigns what +transaction+ and +renewal_info+ (Apple payloads) say, without saving.
       # The renewal information only comes with notifications; without it, the last known
       # renewal state is kept.
+      #
+      # +canceled_at+ is when the customer turned off the renewal. Apple's renewal information
+      # has no such date, so it is the signing date of the first one that reports the renewal
+      # off (+autoRenewStatus+ 0): the +DID_CHANGE_RENEWAL_STATUS+ notification Apple sends at
+      # once. Later notifications keep it; turning the renewal back on clears it.
       def apply(transaction, renewal_info = nil)
         if new_record? || transaction["purchaseDate"].to_i >= purchase_date_ms.to_i
           assign_attributes(
@@ -110,7 +116,8 @@ module Pay
             auto_renewing: renewal_info["autoRenewStatus"] == 1,
             auto_renew_product_id: renewal_info["autoRenewProductId"],
             billing_retry: renewal_info["isInBillingRetryPeriod"] == true,
-            grace_period_ends_at: Tillbell::AppStore.time(renewal_info["gracePeriodExpiresDate"])&.iso8601
+            grace_period_ends_at: Tillbell::AppStore.time(renewal_info["gracePeriodExpiresDate"])&.iso8601,
+            canceled_at: (canceled_at || Tillbell::AppStore.time(renewal_info["signedDate"])&.iso8601 unless renewal_info["autoRenewStatus"] == 1)
           )
         end
         self.auto_renewing = true if auto_renewing.nil?

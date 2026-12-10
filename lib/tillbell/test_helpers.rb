@@ -56,12 +56,17 @@ module Tillbell
 
     # A Google Play Developer API +purchases.subscriptionsv2.get+ response, in the shape
     # Tillbell::GooglePlay.subscription returns (snake_case symbol keys). +test_purchase+ makes
-    # it a license tester's purchase.
+    # it a license tester's purchase. +canceled_at+ makes it canceled by the customer at that
+    # time, with +cancel_reason+ as the answer to Google's survey.
     def google_subscription(account_id:, state: "SUBSCRIPTION_STATE_ACTIVE", product_id: "premium", base_plan_id: "monthly",
                             expiry_time: 1.month.from_now, auto_renewing: true, acknowledged: true, linked_purchase_token: nil,
-                            recurring_price: nil, deferred_product_id: nil, line_items: nil, test_purchase: false)
+                            recurring_price: nil, deferred_product_id: nil, line_items: nil, test_purchase: false,
+                            canceled_at: nil, cancel_reason: nil)
       {
         subscription_state: state,
+        canceled_state_context: canceled_at && {
+          user_initiated_cancellation: { cancel_time: canceled_at.utc.iso8601(3), cancel_survey_result: cancel_reason && { reason: cancel_reason } }.compact
+        },
         acknowledgement_state: acknowledged ? "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" : "ACKNOWLEDGEMENT_STATE_PENDING",
         external_account_identifiers: { obfuscated_external_account_id: account_id },
         linked_purchase_token: linked_purchase_token,

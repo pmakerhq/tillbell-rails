@@ -57,6 +57,23 @@ RSpec.describe Pay::GooglePlay::Subscription do
       Tillbell.subscription_name = original
     end
 
+    it "records when and why the customer canceled, and nothing for a cancellation that is not theirs", :aggregate_failures do
+      canceled = described_class.attributes_from(google_subscription(account_id: "a", state: "SUBSCRIPTION_STATE_CANCELED",
+                                                                    canceled_at: Time.utc(2026, 12, 10, 4, 4, 56), cancel_reason: "CANCEL_SURVEY_REASON_COST_RELATED"))
+      by_system = google_subscription(account_id: "a", state: "SUBSCRIPTION_STATE_CANCELED")
+                    .merge(canceled_state_context: { system_initiated_cancellation: {} })
+
+      expect(canceled).to include(canceled_at: "2026-12-10T04:04:56Z", cancel_reason: "CANCEL_SURVEY_REASON_COST_RELATED")
+      expect(described_class.attributes_from(by_system)).to include(canceled_at: nil, cancel_reason: nil)
+      expect(described_class.attributes_from(google_subscription(account_id: "a"))).to include(canceled_at: nil, cancel_reason: nil)
+    end
+
+    it "reads the cancellation from a stored answer, with string keys" do
+      stored = google_subscription(account_id: "a", canceled_at: Time.utc(2026, 12, 10), cancel_reason: "CANCEL_SURVEY_REASON_OTHERS").deep_stringify_keys
+
+      expect(described_class.cancellation_from(stored)).to eq(canceled_at: "2026-12-10T00:00:00Z", cancel_reason: "CANCEL_SURVEY_REASON_OTHERS")
+    end
+
     it "refuses an unknown state" do
       expect { described_class.attributes_from(google_subscription(account_id: "a", state: "SUBSCRIPTION_STATE_NEW")) }
         .to raise_error(Tillbell::Error, /Unknown Google Play subscription state/)
