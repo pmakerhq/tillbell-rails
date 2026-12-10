@@ -102,3 +102,31 @@ RSpec.describe "tillbell:app_store:backfill_charges" do
       .and raise_error(SystemExit)
   end
 end
+
+RSpec.describe "tillbell:backfill_cancellations" do
+  before do
+    Rails.application.load_tasks unless Rake::Task.task_defined?("tillbell:backfill_cancellations")
+    Rake::Task["tillbell:backfill_cancellations"].reenable
+  end
+
+  it "records the cancellation of older subscriptions without emitting events", :aggregate_failures do
+    user = User.create!(email: "ada@example.com")
+    google = create_google_play_subscription(user, state: "SUBSCRIPTION_STATE_CANCELED", canceled_at: Time.utc(2026, 12, 10), cancel_reason: "CANCEL_SURVEY_REASON_OTHERS")
+    google.update_columns(data: google.data.except("canceled_at", "cancel_reason"))
+    signed = Time.zone.parse("2026-11-28 12:00:00")
+    apple = travel_to(signed) { create_app_store_subscription(user, original_transaction_id: "9", renewal_info: app_store_renewal_info(auto_renew: false)) }
+    apple.update_columns(data: apple.data.except("canceled_at"))
+    renewing = create_app_store_subscription(user, original_transaction_id: "10", renewal_info: app_store_renewal_info)
+    create_google_play_subscription(user)
+
+    events = tillbell_events { expect { Rake::Task["tillbell:backfill_cancellations"].invoke }.to output(/2 subscription\(s\) updated/).to_stdout }
+
+    expect(events).to be_empty
+    expect(google.reload).to have_attributes(canceled_at: "2026-12-10T00:00:00Z", cancel_reason: "CANCEL_SURVEY_REASON_OTHERS")
+    expect(apple.reload.canceled_at).to eq(signed.iso8601)
+    expect(renewing.reload.canceled_at).to be_nil
+
+    Rake::Task["tillbell:backfill_cancellations"].reenable
+    expect { Rake::Task["tillbell:backfill_cancellations"].invoke }.to output(/0 subscription\(s\) updated/).to_stdout
+  end
+end

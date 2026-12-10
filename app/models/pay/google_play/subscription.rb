@@ -11,7 +11,8 @@ module Pay
     # [object] The last response of the Google Play Developer API, for debugging.
     #
     # Google-specific details live in +data+: the raw +subscription_state+, the
-    # +base_plan_id+, +auto_renewing+ and +revoked_at+.
+    # +base_plan_id+, +auto_renewing+, +revoked_at+, and +canceled_at+ and +cancel_reason+
+    # (see +cancellation_from+).
     #
     # Because statuses use Pay's vocabulary, Pay helpers behave exactly as they do for
     # Stripe: +active?+, +past_due?+, +on_grace_period?+, +Pay::Subscription.active+, ...
@@ -53,7 +54,7 @@ module Pay
         SUBSCRIPTION_STATE_ON_HOLD SUBSCRIPTION_STATE_PAUSED SUBSCRIPTION_STATE_CANCELED
       ].freeze
 
-      store_accessor :data, :subscription_state, :base_plan_id, :auto_renewing, :revoked_at, :replaced_by
+      store_accessor :data, :subscription_state, :base_plan_id, :auto_renewing, :revoked_at, :replaced_by, :canceled_at, :cancel_reason
 
       class << self
         # Reads a purchase from Google (unless +object+ is given), saves it and emits the
@@ -103,10 +104,28 @@ module Pay
             object: object,
             subscription_state: state,
             base_plan_id: base_plan_id,
-            auto_renewing: line_item.dig(:auto_renewing_plan, :auto_renew_enabled) || false
+            auto_renewing: line_item.dig(:auto_renewing_plan, :auto_renew_enabled) || false,
+            **cancellation_from(object)
           }
           attributes.merge!(status: "canceled", ends_at: Time.current, revoked_at: Time.current.iso8601) if revoked
           attributes
+        end
+
+        # When and why the customer turned off the renewal, from Google's +canceledStateContext+:
+        # +canceled_at+ (ISO 8601) and +cancel_reason+ (the answer to Google's cancellation
+        # survey, e.g. "CANCEL_SURVEY_REASON_COST_RELATED", or nil when skipped). +canceled_at+ is in UTC, so
+        # the stored text sorts and compares the same whatever the host app's time zone. Both are nil
+        # unless the customer canceled: a cancellation by the system (a payment that never
+        # recovered), by the developer (+cancel+) or by a replacement purchase is not the
+        # customer's decision. Google keeps the context once the subscription expires, and drops
+        # it when the customer takes the cancellation back. Pure function, no I/O; +object+ may
+        # have symbol or string keys (a stored answer).
+        def cancellation_from(object)
+          cancellation = ActiveSupport::HashWithIndifferentAccess.new(object || {}).dig(:canceled_state_context, :user_initiated_cancellation)
+          {
+            canceled_at: cancellation&.dig(:cancel_time)&.then { |time| Time.zone.parse(time)&.utc&.iso8601 },
+            cancel_reason: cancellation&.dig(:cancel_survey_result, :reason)
+          }
         end
 
         private
@@ -171,7 +190,7 @@ module Pay
       # app cares about changed. Called before saving.
       def event_for_changes
         return :subscription_created if new_record?
-        return if (changed - %w[object updated_at]).none?
+        return if (changed - %w[object updated_at]).none? || only_cancellation_recorded?
         return :subscription_revoked if revoked_at_changed?
         return :subscription_expired if status_changed? && status == "canceled"
         return :subscription_canceled if ends_at_changed? && ends_at.present? && status == "active"
@@ -342,6 +361,16 @@ module Pay
       end
 
       private
+        # True when the only change is +canceled_at+ or +cancel_reason+ appearing on a subscription
+        # saved before Tillbell recorded them: its first sync after the upgrade fills them in, which
+        # is no news for the host app. A real cancellation also changes +ends_at+.
+        def only_cancellation_recorded?
+          return false unless changed - %w[object updated_at] == %w[data]
+
+          data_was, data_now = data_change.map { |data| (data || {}).except("canceled_at", "cancel_reason") }
+          data_was == data_now
+        end
+
         # Events that say what happened to an existing subscription, deduced from its pending
         # changes: +:plan_changed+ (the product or base plan changed on the same purchase, e.g. a
         # deferred downgrade that took effect), +:subscription_renewed+, +:payment_failed+ (the

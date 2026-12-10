@@ -57,6 +57,31 @@ RSpec.describe Pay::GooglePlay::Subscription do
       Tillbell.subscription_name = original
     end
 
+    it "records when and why the customer canceled, and nothing for a cancellation that is not theirs", :aggregate_failures do
+      canceled = described_class.attributes_from(google_subscription(account_id: "a", state: "SUBSCRIPTION_STATE_CANCELED",
+                                                                    canceled_at: Time.utc(2026, 12, 10, 4, 4, 56), cancel_reason: "CANCEL_SURVEY_REASON_COST_RELATED"))
+      by_system = google_subscription(account_id: "a", state: "SUBSCRIPTION_STATE_CANCELED")
+                    .merge(canceled_state_context: { system_initiated_cancellation: {} })
+
+      expect(canceled).to include(canceled_at: "2026-12-10T04:04:56Z", cancel_reason: "CANCEL_SURVEY_REASON_COST_RELATED")
+      expect(described_class.attributes_from(by_system)).to include(canceled_at: nil, cancel_reason: nil)
+      expect(described_class.attributes_from(google_subscription(account_id: "a"))).to include(canceled_at: nil, cancel_reason: nil)
+    end
+
+    it "reads the cancellation from a stored answer, with string keys" do
+      stored = google_subscription(account_id: "a", state: "SUBSCRIPTION_STATE_CANCELED", auto_renewing: false,
+                                   canceled_at: Time.utc(2026, 12, 10), cancel_reason: "CANCEL_SURVEY_REASON_OTHERS").deep_stringify_keys
+
+      expect(described_class.cancellation_from(stored)).to eq(canceled_at: "2026-12-10T00:00:00Z", cancel_reason: "CANCEL_SURVEY_REASON_OTHERS")
+    end
+
+    it "stores the cancellation time in UTC, to the second, whatever the app's time zone" do
+      response = google_subscription(account_id: "a", state: "SUBSCRIPTION_STATE_CANCELED", canceled_at: Time.utc(2026, 12, 10))
+      response[:canceled_state_context][:user_initiated_cancellation][:cancel_time] = "2026-12-10T04:04:56.123456789Z"
+
+      expect(Time.use_zone("Europe/Paris") { described_class.attributes_from(response)[:canceled_at] }).to eq("2026-12-10T04:04:56Z")
+    end
+
     it "refuses an unknown state" do
       expect { described_class.attributes_from(google_subscription(account_id: "a", state: "SUBSCRIPTION_STATE_NEW")) }
         .to raise_error(Tillbell::Error, /Unknown Google Play subscription state/)
@@ -82,6 +107,30 @@ RSpec.describe Pay::GooglePlay::Subscription do
       sync
 
       expect(user.pay_subscriptions.active).to eq([ described_class.sole ])
+    end
+
+    describe "cancellation" do
+      def canceled(**options) = sync(state: "SUBSCRIPTION_STATE_CANCELED", auto_renewing: false, canceled_at: Time.utc(2026, 12, 10), **options)
+
+      it "emits subscription_canceled alone and keeps the time once the subscription expires", :aggregate_failures do
+        sync
+        expect(tillbell_events { canceled }.map(&:first)).to eq(%i[subscription_canceled])
+        expect(canceled(state: "SUBSCRIPTION_STATE_EXPIRED").canceled_at).to eq("2026-12-10T00:00:00Z")
+      end
+
+      it "clears the time when the customer takes the cancellation back" do
+        freeze_time
+        canceled
+        expect(sync.canceled_at).to be_nil
+      end
+
+      it "emits nothing when the first sync after the upgrade only fills the time in" do
+        subscription = canceled
+        subscription.update_columns(data: subscription.data.except("canceled_at", "cancel_reason"))
+
+        expect(tillbell_events { canceled }).to be_empty
+        expect(subscription.reload.canceled_at).to eq("2026-12-10T00:00:00Z")
+      end
     end
 
     describe "detailed events" do

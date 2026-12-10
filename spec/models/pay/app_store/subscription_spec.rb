@@ -122,6 +122,40 @@ RSpec.describe Pay::AppStore::Subscription do
     expect(events.map(&:first)).to eq(%i[subscription_updated subscription_reactivated])
   end
 
+  it "records when the customer turned off the renewal, keeps it, and clears it when they turn it back on", :aggregate_failures do
+    canceled = Time.zone.parse("2026-12-10 04:04:56")
+    travel_to(canceled) { sync(app_store_renewal_info(auto_renew: false)) }
+    travel_to(canceled + 1.day) { sync(app_store_renewal_info(auto_renew: false)) }
+    expect(described_class.sole).to have_attributes(canceled_at: canceled.iso8601, cancel_reason: nil)
+
+    travel_to(canceled + 2.days) { sync(app_store_renewal_info(auto_renew: true)) }
+    expect(described_class.sole.canceled_at).to be_nil
+  end
+
+  it "keeps the time when stale renewal information or a transaction alone comes later", :aggregate_failures do
+    canceled = Time.zone.parse("2026-12-10 04:04:56")
+    travel_to(canceled) { sync(app_store_renewal_info(auto_renew: false)) }
+    travel_to(canceled - 1.day) { sync(app_store_renewal_info(auto_renew: true)) }
+    sync
+
+    expect(described_class.sole.canceled_at).to eq("2026-12-10T04:04:56Z")
+  end
+
+  it "does not record a renewal Apple stopped itself" do
+    sync(app_store_renewal_info(auto_renew: false).merge("expirationIntent" => 2))
+    expect(described_class.sole.canceled_at).to be_nil
+  end
+
+  it "emits nothing when the first notification after the upgrade only fills the time in" do
+    freeze_time
+    sync(app_store_renewal_info(auto_renew: false))
+    subscription = described_class.sole
+    subscription.update_columns(data: subscription.data.except("canceled_at"))
+
+    expect(tillbell_events { sync(app_store_renewal_info(auto_renew: false)) }).to be_empty
+    expect(subscription.reload.canceled_at).to be_present
+  end
+
   it "never fails to delete an owner: only the customer can cancel in the App Store" do
     subscription = sync
 

@@ -15,6 +15,37 @@ namespace :tillbell do
     puts "\nEverything is in place."
   end
 
+  # Subscriptions saved before 0.11 have no +canceled_at+ nor +cancel_reason+: Google Play ones
+  # get them from the stored answer of Google, exact; App Store ones that stopped renewing get the
+  # signing date of their last renewal information, which is the cancellation or a later
+  # notification. The renewal information is not stored, so a renewal Apple stopped itself cannot
+  # be told apart and is dated too. Writes the columns directly, so no event fires and
+  # +updated_at+ is kept. A row that fails is reported and skipped, and the task can run again.
+  desc "Record canceled_at and cancel_reason on subscriptions saved before Tillbell 0.11. Idempotent, emits no event."
+  task backfill_cancellations: :environment do
+    updated = 0
+    failures = 0
+    Pay::GooglePlay::Subscription.find_each do |subscription|
+      subscription.assign_attributes(Pay::GooglePlay::Subscription.cancellation_from(subscription.object))
+      next unless subscription.changed?
+
+      subscription.update_columns(data: subscription.data)
+      updated += 1
+    rescue ArgumentError => error
+      failures += 1
+      puts "FAIL #{subscription.token_digest}: #{error.message}"
+    end
+    Pay::AppStore::Subscription.find_each do |subscription|
+      next unless subscription.auto_renewing == false && subscription.canceled_at.blank? && subscription.renewal_signed_ms.present?
+
+      subscription.canceled_at = Tillbell::AppStore.time(subscription.renewal_signed_ms.to_i).utc.iso8601
+      subscription.update_columns(data: subscription.data)
+      updated += 1
+    end
+    puts "#{updated} subscription(s) updated."
+    abort "#{failures} subscription(s) failed; fix them and run the task again." if failures.positive?
+  end
+
   namespace :app_store do
     desc "Save the charges of past App Store payments, read from Apple. Idempotent. Needs config.apple.issuer_id, key_id and private_key."
     task backfill_charges: :environment do

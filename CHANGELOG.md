@@ -6,6 +6,16 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- `canceled_at` and `cancel_reason` on Google Play and App Store subscriptions: when the
+  customer turned off the renewal, and their answer to Google's cancellation survey. Google
+  Play reads them from `canceledStateContext.userInitiatedCancellation`; the App Store dates
+  the first renewal information that reports the renewal off. Both are cleared when the
+  customer takes the cancellation back.
+- `bin/rails tillbell:backfill_cancellations` fills them in on subscriptions saved before,
+  without emitting events.
+
 ## [0.10.0] - 2026-12-04
 
 ### Upgrading

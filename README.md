@@ -165,6 +165,16 @@ end
 
 Every release is listed in the [CHANGELOG](CHANGELOG.md). No release so far has added a migration.
 
+### To 0.11
+
+Nothing is required. Subscriptions saved before have no `canceled_at` nor `cancel_reason` (see [Cancellations](#cancellations)) until their next notification, which fills them in without emitting an event; to fill them in at once, run:
+
+```sh
+bin/rails tillbell:backfill_cancellations
+```
+
+It emits no event and is safe to run again. Google Play dates are exact. App Store ones are the signing date of the last renewal information, which may be a later notification than the cancellation, and Tillbell does not store the renewal information, so a renewal Apple stopped itself is dated too.
+
 ### To 0.4
 
 Nothing is required, but one behavior changes: `cancel` and `cancel_now!` on a Google Play subscription now raise a `Tillbell::Error` (a `Pay::Error`, with Google's error as its `cause`) instead of a `Google::Apis::Error` or a `Signet::AuthorizationError`. Code that rescued the Google errors around a cancellation, to close or delete an account for example, must rescue `Pay::Error`, which also covers Stripe:
@@ -363,7 +373,7 @@ A `Pay::GooglePlay::Subscription` stores:
 
 - `processor_id`: the purchase token;
 - `processor_plan`: the Google product id;
-- `data`: `base_plan_id`, `subscription_state`, `auto_renewing` and `revoked_at`;
+- `data`: `base_plan_id`, `subscription_state`, `auto_renewing`, `revoked_at`, `canceled_at` and `cancel_reason` (see [Cancellations](#cancellations));
 - `object`: Google's last answer.
 
 **Details from Google.** These read Google's last answer, so they cost no API call:
@@ -445,6 +455,17 @@ user.cancel_billing_subscriptions!   # with Tillbell::Owner: what `billing?` say
 
 `billing?` is true for an active subscription (a canceled one that has not ended included), one whose payment is retried (`past_due`, `unpaid`) and a paused one, which resumes by itself, a Stripe pause (status `active`) included. A Google Play purchase still pending (a cash payment) is not: Google cannot cancel it until it completes. Google can fail (API error, revoked service account key): `cancel` raises a `Tillbell::Error`, a `Pay::Error` whose `cause` is Google's error, so rescuing `Pay::Error` next to your other processors' errors is enough. Tell the customer to try again.
 
+### Cancellations
+
+Both stores record when the customer turned off the renewal, so reports can count cancellation requests on the day they were made, like Stripe's `canceled_at`:
+
+| Attribute | Google Play | App Store |
+|---|---|---|
+| `canceled_at` (ISO 8601, UTC) | `cancelTime` of Google's `userInitiatedCancellation`, exact. | The signing date of the first renewal information with the renewal off, i.e. the notification Apple sends at once. A resubscription recorded through the purchase endpoint keeps it until the next notification. |
+| `cancel_reason` | The answer to Google's cancellation survey (`CANCEL_SURVEY_REASON_COST_RELATED`, ...), or `nil` when skipped. | Always `nil`: Apple does not ask. |
+
+Both are `nil` while the subscription renews, are cleared when the customer takes the cancellation back, and stay set once the subscription expires. Only the customer's own cancellation counts. On Google Play, one by the system (a payment that never recovered), by your server (`cancel`) or by a replacement purchase leaves them `nil`; on the App Store, a renewal Apple stopped itself (`expirationIntent` other than 1: a price increase not accepted, a product no longer sold, a billing retry that ran out) does too. They live in `data`, so a SQL report reads `data->>'canceled_at'`.
+
 ## Events
 
 ```ruby
@@ -455,7 +476,7 @@ Tillbell.configure do |config|
   config.on(:payment_failed)        { |subscription| }  # a payment failed: the grace period or the hold started (also fires subscription_updated)
   config.on(:payment_recovered)     { |subscription| }  # the payment went through after a failure
   config.on(:plan_changed)          { |subscription| }  # the customer is now on another product or base plan; subscription.replaced_subscription is the previous purchase, if any
-  config.on(:subscription_canceled) { |subscription| }  # will not renew; access until ends_at
+  config.on(:subscription_canceled) { |subscription| }  # will not renew; access until ends_at; subscription.canceled_at says when the customer asked
   config.on(:subscription_reactivated) { |subscription| }  # the customer took a cancellation back before ends_at (also fires subscription_updated)
   config.on(:subscription_expired)  { |subscription| }
   config.on(:subscription_revoked)  { |subscription| }  # refunded or charged back
